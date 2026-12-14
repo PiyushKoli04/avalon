@@ -127,7 +127,7 @@
       radial-gradient(60vw 50vh at 0% 0%, rgba(255,74,58,.18), transparent 70%),
       radial-gradient(55vw 55vh at 100% 40%, rgba(58,160,255,.16), transparent 70%),
       var(--bg); }
-  .end .logo { position: absolute; left: var(--logoX); top: var(--logoY); width: var(--logoW); translate: -50% -50%; filter: drop-shadow(0 0 40px rgba(255,120,40,.35)); }
+  .end .logo { position: absolute; left: var(--logoX); top: var(--logoY); width: var(--logoW); max-width: none; translate: -50% -50%; filter: drop-shadow(0 0 40px rgba(255,120,40,.35)); }
   .end .copy {
     position: absolute; left: 50%; top: calc(var(--logoY) + var(--logoH) / 2 + 34px); translate: -50% 0;
     width: min(92vw, 640px); text-align: center; opacity: 0; transform: translateY(14px);
@@ -276,7 +276,7 @@
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-  const intro = $('#intro'), vid = $('#vid'), end = $('#end'), copy = $('#copy'),
+  const intro = $('#intro'), stage = $('#top'), vid = $('#vid'), end = $('#end'), endLogo = end.querySelector('.logo'), copy = $('#copy'),
         hint = $('#hint'), rail = $('#rail'), railFill = rail.querySelector('i'),
         skip = $('#skip'), nav = $('#nav'), loader = $('#loader'), next = $('#scrollnext'),
         root = document.documentElement;
@@ -284,22 +284,31 @@
 
   /* Timeline (share of the intro's scroll distance):
      0.00–0.80  video scrubs with scroll
-     0.76–0.90  theme background + logo fade in over the final frame
-     0.86–0.96  tagline + buttons fade in, then hold              */
+     0.80–0.90  theme background + logo fade in over the final frame
+     0.87–0.96  tagline + buttons fade in, then hold              */
   const VIDEO_END = 0.80;
 
   // Put the real logo exactly where the video's logo sits in the last frame (video is 1280×720, object-fit: cover)
+  let logoFit = { scale: 1, shiftX: 0 };
   function layout() {
-    const vw = innerWidth, vh = innerHeight, s = Math.max(vw / 1280, vh / 720);
-    const x = vw / 2 + (638.5 - 640) * s;
-    const y = vh / 2 + (335 - 360) * s;
-    const w = Math.min(354 * s, vw * 0.84);
+    const vw = vid.clientWidth || stage.clientWidth || root.clientWidth;
+    const vh = vid.clientHeight || stage.clientHeight || root.clientHeight;
+    const natW = vid.videoWidth || 1280, natH = vid.videoHeight || 720;
+    const s = Math.max(vw / natW, vh / natH);
+    const x = vw / 2 + (634.5 - natW / 2) * s;
+    const y = vh / 2 + (332.2 - natH / 2) * s;
+    const w = 360 * s;
+    const fitW = Math.min(w, vw * 0.88);
+    const fitScale = fitW / w;
+    logoFit = { scale: fitScale, shiftX: fitScale < 1 ? vw / 2 - x : 0 };
     root.style.setProperty('--logoX', x + 'px');
     root.style.setProperty('--logoY', y + 'px');
     root.style.setProperty('--logoW', w + 'px');
-    root.style.setProperty('--logoH', (w * 510 / 1236) + 'px');
+    root.style.setProperty('--logoH', (fitW * 510 / 1236) + 'px');
   }
-  layout(); addEventListener('resize', layout);
+  layout();
+  addEventListener('resize', layout);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(layout).observe(stage);
 
   // ---- loader / iOS "unlock" ----
   let ready = false;
@@ -322,23 +331,39 @@
   }
 
   let cur = 0, dur = 30;
-  vid.addEventListener('loadedmetadata', () => { dur = vid.duration || 30; });
+  const endTime = () => Math.max(0, dur - 0.02);
+  vid.addEventListener('loadedmetadata', () => {
+    dur = vid.duration || 30;
+    layout();
+    cur = clamp(progress() / VIDEO_END, 0, 1) * endTime();
+  });
 
   function frame() {
     const p = progress();
     const vp = clamp(p / VIDEO_END, 0, 1);
 
     // ease the playhead toward the scroll position so scrubbing feels fluid, not steppy
-    const target = vp * (dur - 0.05);
-    cur += (target - cur) * 0.2;
-    if (Math.abs(target - cur) < 0.004) cur = target;
-    if (!vid.seeking && Math.abs(vid.currentTime - cur) > 0.018) vid.currentTime = cur;
+    const target = vp * endTime();
+    if (p >= VIDEO_END) {
+      cur = target;
+    } else {
+      cur += (target - cur) * 0.2;
+      if (Math.abs(target - cur) < 0.004) cur = target;
+    }
+    const eps = vp >= 1 ? 0.004 : 0.018;
+    if (!vid.seeking && Math.abs(vid.currentTime - cur) > eps) vid.currentTime = cur;
 
     // end state
-    const o = smooth(0.76, 0.90, p);
+    const o = smooth(0.80, 0.90, p);
     end.style.opacity = o;
     end.classList.toggle('live', o > 0.6);
-    const c = smooth(0.86, 0.96, p);
+    if (logoFit.scale < 1) {
+      const settle = smooth(0.90, 0.96, p);
+      endLogo.style.transform = `translateX(${logoFit.shiftX * settle}px) scale(${1 + (logoFit.scale - 1) * settle})`;
+    } else if (endLogo.style.transform) {
+      endLogo.style.transform = '';
+    }
+    const c = smooth(0.87, 0.96, p);
     copy.style.opacity = c;
     copy.style.transform = `translateY(${(1 - c) * 14}px)`;
 
@@ -361,7 +386,7 @@
   });
 
   // ---- on-load: if the page is restored mid-intro, jump the playhead immediately ----
-  cur = progress() / VIDEO_END * (dur - 0.05);
+  cur = clamp(progress() / VIDEO_END, 0, 1) * endTime();
 
   // ---- reveal-on-scroll for the content ----
   const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.15 });
